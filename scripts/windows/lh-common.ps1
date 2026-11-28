@@ -196,7 +196,9 @@ function Start-LhServer {
 	param([Parameter(Mandatory)]$Config, [int]$TimeoutSeconds = 120)
 	New-Item -ItemType Directory -Force -Path $Config.DataDir | Out-Null
 	$env:PORT = [string]$Config.Port
-	$env:HOSTNAME = '127.0.0.1'
+	# All interfaces, so a phone on the same Wi-Fi can connect; this PC still
+	# opens $Config.Url (127.0.0.1).
+	$env:HOSTNAME = '0.0.0.0'
 	$env:NODE_ENV = 'production'
 	$env:LH_DATA_DIR = $Config.DataDir
 	$env:LH_AUTH_FILE = $Config.AuthFile
@@ -213,6 +215,28 @@ function Start-LhServer {
 		Start-Sleep -Milliseconds 500
 	}
 	return $proc
+}
+
+# URLs a device on the same network can open: the IPv4 address of each
+# connected adapter that has a default gateway (skips loopback and virtual
+# switches such as WSL or Hyper-V).
+function Get-LhLanUrls {
+	param([Parameter(Mandatory)]$Config)
+	$configs = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+		Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' }
+	foreach ($ip in @($configs | ForEach-Object { $_.IPv4Address } | ForEach-Object { $_.IPAddress })) {
+		if ($ip -notlike '169.254.*') { "http://${ip}:$($Config.Port)" }
+	}
+}
+
+function Write-LhLanUrls {
+	param([Parameter(Mandatory)]$Config)
+	$urls = @(Get-LhLanUrls $Config)
+	if ($urls.Count -eq 0) {
+		Write-LhWarn 'No network connection found; a phone cannot connect now'
+		return
+	}
+	foreach ($url in $urls) { Write-LhStep "From a phone on the same Wi-Fi: $url" }
 }
 
 function Stop-LhServer {
@@ -256,9 +280,14 @@ function Initialize-LhServer {
 			# The previous holder exited without releasing; we own it now.
 			$acquired = $true
 		}
-		if (Test-LhReusableServer $Config) { return $null }
+		if (Test-LhReusableServer $Config) {
+			Write-LhLanUrls $Config
+			return $null
+		}
 		Update-LhApp $Config
-		return Start-LhServer $Config
+		$server = Start-LhServer $Config
+		Write-LhLanUrls $Config
+		return $server
 	} finally {
 		if ($acquired) { $mutex.ReleaseMutex() }
 		$mutex.Dispose()

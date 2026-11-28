@@ -1,7 +1,9 @@
 # One-time setup for the Windows launchers:
 #   1. clone origin/main into -AppDir (default %USERPROFILE%\apps\learnharness)
 #   2. build the Pake window (needs Rust and Visual Studio Build Tools)
-#   3. create "LearnHarness Fork" and "LearnHarness Fork (Web)" shortcuts on
+#   3. allow TCP -Port through Windows Firewall on private networks, so a
+#      phone on the same Wi-Fi can connect (asks for administrator once)
+#   4. create "LearnHarness Fork" and "LearnHarness Fork (Web)" shortcuts on
 #      the desktop and in the Start menu
 #
 # The shortcuts run the launchers inside -ScriptsDir (default: the clone's
@@ -57,6 +59,23 @@ if ($RebuildPake -or -not (Test-Path -LiteralPath $config.PakeExe)) {
 	} finally {
 		Pop-Location
 		Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+	}
+}
+
+# The server listens on all interfaces; this rule lets devices on a private
+# network reach it. Public networks (cafes, stations) stay blocked.
+$ruleName = "LearnHarness Fork (TCP $($config.Port))"
+if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) {
+	Write-LhStep "Firewall rule '$ruleName' already exists"
+} else {
+	Write-LhStep "Adding firewall rule '$ruleName' for private networks (approve the administrator prompt)"
+	$command = "New-NetFirewallRule -DisplayName '$ruleName' -Direction Inbound -Protocol TCP -LocalPort $($config.Port) -Action Allow -Profile Private | Out-Null"
+	try {
+		$elevated = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-Command', $command)
+		if ($elevated.ExitCode -ne 0) { throw "exit code $($elevated.ExitCode)" }
+		Write-LhStep "Added firewall rule '$ruleName'"
+	} catch {
+		Write-LhWarn "Could not add the firewall rule ($($_.Exception.Message)); a phone cannot connect until it exists. Rerun setup.ps1 to try again."
 	}
 }
 
